@@ -7,6 +7,11 @@ This is a custom appender for log4j2 that outputs logs to Azure Storage Blob. Th
 
 ## What's New
 
+**2026/12 - [2.4.1 on Maven Central](https://central.sonatype.com/artifact/io.github.m-moris/log4j2-azure-blob-appender/2.4.1)**
+
+The appender now reuses the append blob client for repeated writes to the same blob.
+This release also updates dependencies and adds integration tests that run locally with Azurite.
+
 **2025/02**
 
 Update dependent libraries
