@@ -80,6 +80,10 @@ The following is the general mode.
 
 `{Prefix1}/yyyy/mm/dd/HH/{Prefix2}_applicationLog.txt`
 
+If the blob reaches Azure's 50,000-block limit within the hour, the appender continues
+in the same directory with `_applicationLog.1.txt`, then `_applicationLog.2.txt`, and so on.
+Each new hour starts with the unnumbered name. Log collectors should include the numbered files in both modes.
+
 
 ## Configuraion
 

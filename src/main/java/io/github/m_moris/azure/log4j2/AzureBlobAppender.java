@@ -50,10 +50,14 @@ public class AzureBlobAppender extends AbstractAppender {
 
     private static final class CachedBlob {
         final long localHour;
+        final String stem;
+        final int part;
         final AppendBlobClient client;
 
-        CachedBlob(long localHour, AppendBlobClient client) {
+        CachedBlob(long localHour, String stem, int part, AppendBlobClient client) {
             this.localHour = localHour;
+            this.stem = stem;
+            this.part = part;
             this.client = client;
         }
     }
@@ -132,56 +136,80 @@ public class AzureBlobAppender extends AbstractAppender {
     @Override
     public void append(LogEvent event) {
 
-        AppendBlobClient append = getAppendBlobClient();
+        CachedBlob blob = getAppendBlob();
         byte[] bytes = getLayout().toByteArray(event);
-
-        try {
-            append.appendBlock(new ByteArrayInputStream(bytes), bytes.length);
-        } catch (BlobStorageException e) {
-            if (!BlobErrorCode.BLOB_NOT_FOUND.equals(e.getErrorCode())) {
-                throw e;
+        boolean recreated = false;
+        while (true) {
+            try {
+                blob.client.appendBlock(new ByteArrayInputStream(bytes), bytes.length);
+                return;
+            } catch (BlobStorageException e) {
+                // Retry only when the failed request definitely did not append any data.
+                if (BlobErrorCode.BLOCK_COUNT_EXCEEDS_LIMIT.equals(e.getErrorCode())) {
+                    blob = nextPart(blob);
+                    recreated = false;
+                } else if (!recreated && BlobErrorCode.BLOB_NOT_FOUND.equals(e.getErrorCode())) {
+                    blob.client.createIfNotExists();
+                    recreated = true;
+                } else {
+                    throw e;
+                }
             }
-            // Retry only when the failed request definitely did not append any data.
-            append.createIfNotExists();
-            append.appendBlock(new ByteArrayInputStream(bytes), bytes.length);
         }
     }
 
-    private AppendBlobClient getAppendBlobClient() {
+    private CachedBlob getAppendBlob() {
         long hour = localHour(_clock.millis());
         CachedBlob cached = _cachedBlob;
         if (cached != null && cached.localHour == hour) {
-            return cached.client;
+            return cached;
         }
-        return refreshAppendBlobClient();
+        return refreshAppendBlob();
     }
 
-    private synchronized AppendBlobClient refreshAppendBlobClient() {
+    private synchronized CachedBlob refreshAppendBlob() {
         // Re-read the clock after acquiring the lock: a waiting writer may span a rollover.
         long millis = _clock.millis();
         long hour = localHour(millis);
         CachedBlob cached = _cachedBlob;
         if (cached != null && cached.localHour == hour) {
-            return cached.client;
+            return cached;
         }
         SimpleDateFormat format = new SimpleDateFormat("yyyy/MM/dd/HH", _formatLocale);
         format.setTimeZone(_zone);
-        String name = getBlobName(format.format(new Date(millis)));
+        String stem = getBlobStem(format.format(new Date(millis)));
+        return _cachedBlob = openPart(hour, stem, 0);
+    }
+
+    private synchronized CachedBlob nextPart(CachedBlob full) {
+        CachedBlob current = _cachedBlob;
+        if (current.localHour == full.localHour && current.part > full.part) {
+            return current;
+        }
+        CachedBlob next = openPart(full.localHour, full.stem, full.part + 1);
+        // An in-flight append for an older hour must not replace the current hour's cache.
+        if (current.localHour == full.localHour) {
+            _cachedBlob = next;
+        }
+        return next;
+    }
+
+    private CachedBlob openPart(long hour, String stem, int part) {
+        String name = stem + (part == 0 ? "" : "." + part) + ".txt";
         AppendBlobClient client = _container.getBlobClient(name).getAppendBlobClient();
         client.createIfNotExists();
-        _cachedBlob = new CachedBlob(hour, client);
-        return client;
+        return new CachedBlob(hour, stem, part, client);
     }
 
     private long localHour(long millis) {
         return Math.floorDiv(millis + _zone.getOffset(millis), 3_600_000L);
     }
 
-    private String getBlobName(String dfmt) {
+    private String getBlobStem(String dfmt) {
         if (isNullOrEmpty(_prefix2)) {
-            return String.format("%s/%s_applicationLog.txt", dfmt, _prefix1);
+            return String.format("%s/%s_applicationLog", dfmt, _prefix1);
         } else {
-            return String.format("%s/%s/%s_applicationLog.txt", _prefix1, dfmt, _prefix2);
+            return String.format("%s/%s/%s_applicationLog", _prefix1, dfmt, _prefix2);
         }
     }
 

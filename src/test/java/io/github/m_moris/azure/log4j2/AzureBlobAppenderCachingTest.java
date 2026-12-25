@@ -16,9 +16,11 @@ import java.util.ArrayDeque;
 import java.util.ArrayList;
 import java.util.Deque;
 import java.util.HashMap;
+import java.util.HashSet;
 import java.util.List;
 import java.util.Locale;
 import java.util.Map;
+import java.util.Set;
 import java.util.TimeZone;
 import java.util.concurrent.CountDownLatch;
 import java.util.concurrent.ExecutorService;
@@ -84,6 +86,24 @@ class AzureBlobAppenderCachingTest {
         assertEquals(Map.of(FIRST_BLOB, "existing;first;second;"), storage.blobs);
         assertEquals(1, storage.creates);
         assertEquals(2, storage.appends);
+    }
+
+    @Test
+    void skipsFullPartsAndReusesNextPartUntilHourChanges() {
+        String part1 = FIRST_BLOB.replace(".txt", ".1.txt");
+        String part2 = FIRST_BLOB.replace(".txt", ".2.txt");
+        storage.blobs.putAll(Map.of(FIRST_BLOB, "original;", part1, "older;", part2, "existing;"));
+        storage.fullBlobs.addAll(List.of(FIRST_BLOB, part1));
+
+        append("first;");
+        append("second;");
+        clock.instant = clock.instant.plusSeconds(3600);
+        append("next;");
+
+        assertEquals(Map.of(FIRST_BLOB, "original;", part1, "older;", part2, "existing;first;second;",
+            NEXT_BLOB, "next;"), storage.blobs);
+        assertEquals(5, storage.appends);
+        assertEquals(4, storage.creates);
     }
 
     @Test
@@ -191,7 +211,7 @@ class AzureBlobAppenderCachingTest {
     @Test
     void propagatesOtherErrorsWithoutRecreatingOrRetrying() {
         append("before;");
-        for (String error : List.of("AuthorizationPermissionMismatch", "ContainerNotFound", "InternalError")) {
+        for (String error : List.of("AuthorizationPermissionMismatch", "ContainerNotFound", "InternalError", "BlobAlreadyExists")) {
             storage.appendErrors.add(error);
             BlobStorageException exception = assertThrows(BlobStorageException.class, () -> append("failed;"));
             assertEquals(BlobErrorCode.fromString(error), exception.getErrorCode());
@@ -199,7 +219,7 @@ class AzureBlobAppenderCachingTest {
 
         assertEquals("before;", storage.blobs.get(FIRST_BLOB));
         assertEquals(1, storage.creates);
-        assertEquals(4, storage.appends);
+        assertEquals(5, storage.appends);
     }
 
     @Test
@@ -238,6 +258,7 @@ class AzureBlobAppenderCachingTest {
 
     private static class StorageHttpClient implements HttpClient {
         private final Map<String, String> blobs = new HashMap<>();
+        private final Set<String> fullBlobs = new HashSet<>();
         private final Deque<String> createErrors = new ArrayDeque<>();
         private final Deque<String> appendErrors = new ArrayDeque<>();
         private int creates;
@@ -261,6 +282,9 @@ class AzureBlobAppenderCachingTest {
                 if (!blobs.containsKey(path)) {
                     return error(request, "BlobNotFound");
                 }
+                if (fullBlobs.contains(path)) {
+                    return error(request, "BlockCountExceedsLimit");
+                }
                 blobs.put(path, blobs.get(path) + body);
             } else {
                 creates++;
@@ -280,7 +304,7 @@ class AzureBlobAppenderCachingTest {
 
         private HttpResponse error(HttpRequest request, String code) {
             int status = code.endsWith("NotFound") ? 404
-                : "BlobAlreadyExists".equals(code) ? 409
+                : "BlobAlreadyExists".equals(code) || "BlockCountExceedsLimit".equals(code) ? 409
                 : "InternalError".equals(code) ? 500 : 403;
             return new StorageResponse(request, status, code);
         }
