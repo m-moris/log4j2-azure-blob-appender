@@ -69,6 +69,8 @@ Linux ベースの WebAppsには、アプリ診断ログ機能が用意されて
 
 ## BLOBのディレクトリ
 
+どちらのモードでも、Blob パスの日付と時刻には Appender 生成時の JVM の既定タイムゾーンと書式ロケールを使います。夏時間の切り替えは、そのタイムゾーンの規則に従います。
+
 WebAppsモードでは、 .NET アプリの診断ログと同じ構造で出力します。
 
 `{WEBSITE_SITE_NAME}/yyyy/mm/dd/HH/{WEBSITE_INSTANCE_ID}_applicationLog.txt`

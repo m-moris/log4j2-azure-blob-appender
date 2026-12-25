@@ -5,6 +5,8 @@ import java.io.Serializable;
 import java.text.SimpleDateFormat;
 import java.time.Clock;
 import java.util.Date;
+import java.util.Locale;
+import java.util.TimeZone;
 
 import org.apache.logging.log4j.core.Appender;
 import org.apache.logging.log4j.core.Core;
@@ -42,7 +44,19 @@ public class AzureBlobAppender extends AbstractAppender {
     private final String _prefix1;
     private final String _prefix2;
     private final Clock _clock;
-    private AppendBlobClient _appendBlob;
+    private final TimeZone _zone = TimeZone.getDefault();
+    private final Locale _formatLocale = Locale.getDefault(Locale.Category.FORMAT);
+    private volatile CachedBlob _cachedBlob;
+
+    private static final class CachedBlob {
+        final long localHour;
+        final AppendBlobClient client;
+
+        CachedBlob(long localHour, AppendBlobClient client) {
+            this.localHour = localHour;
+            this.client = client;
+        }
+    }
 
     protected AzureBlobAppender(
         String name,
@@ -133,18 +147,37 @@ public class AzureBlobAppender extends AbstractAppender {
         }
     }
 
-    private synchronized AppendBlobClient getAppendBlobClient() {
-        String name = getBlobName();
-        if (_appendBlob == null || !name.equals(_appendBlob.getBlobName())) {
-            AppendBlobClient append = _container.getBlobClient(name).getAppendBlobClient();
-            append.createIfNotExists();
-            _appendBlob = append;
+    private AppendBlobClient getAppendBlobClient() {
+        long hour = localHour(_clock.millis());
+        CachedBlob cached = _cachedBlob;
+        if (cached != null && cached.localHour == hour) {
+            return cached.client;
         }
-        return _appendBlob;
+        return refreshAppendBlobClient();
     }
 
-    private String getBlobName() {
-        String dfmt = (new SimpleDateFormat("yyyy/MM/dd/HH")).format(new Date(_clock.millis()));
+    private synchronized AppendBlobClient refreshAppendBlobClient() {
+        // Re-read the clock after acquiring the lock: a waiting writer may span a rollover.
+        long millis = _clock.millis();
+        long hour = localHour(millis);
+        CachedBlob cached = _cachedBlob;
+        if (cached != null && cached.localHour == hour) {
+            return cached.client;
+        }
+        SimpleDateFormat format = new SimpleDateFormat("yyyy/MM/dd/HH", _formatLocale);
+        format.setTimeZone(_zone);
+        String name = getBlobName(format.format(new Date(millis)));
+        AppendBlobClient client = _container.getBlobClient(name).getAppendBlobClient();
+        client.createIfNotExists();
+        _cachedBlob = new CachedBlob(hour, client);
+        return client;
+    }
+
+    private long localHour(long millis) {
+        return Math.floorDiv(millis + _zone.getOffset(millis), 3_600_000L);
+    }
+
+    private String getBlobName(String dfmt) {
         if (isNullOrEmpty(_prefix2)) {
             return String.format("%s/%s_applicationLog.txt", dfmt, _prefix1);
         } else {

@@ -69,6 +69,9 @@ If you use managed ID for authentication, you need the following one value.
 
 ## BLOB directory structure
 
+In both modes, the appender uses the JVM's default time zone and format locale at construction
+to format blob paths. Daylight saving transitions still follow the captured zone's rules.
+
 In WebApps mode, it outputs with the same structure as the diagnostic log of .NET application.
 
 `{WEBSITE_SITE_NAME}/yyyy/mm/dd/HH/{WEBSITE_INSTANCE_ID}_applicationLog.txt`
