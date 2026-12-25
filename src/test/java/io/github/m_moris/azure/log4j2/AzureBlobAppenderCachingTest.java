@@ -17,7 +17,9 @@ import java.util.ArrayList;
 import java.util.Deque;
 import java.util.HashMap;
 import java.util.List;
+import java.util.Locale;
 import java.util.Map;
+import java.util.TimeZone;
 import java.util.concurrent.CountDownLatch;
 import java.util.concurrent.ExecutorService;
 import java.util.concurrent.Executors;
@@ -30,6 +32,7 @@ import org.apache.logging.log4j.core.layout.PatternLayout;
 import org.apache.logging.log4j.message.SimpleMessage;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.Timeout;
+import org.junit.jupiter.api.parallel.Isolated;
 
 import com.azure.core.http.HttpClient;
 import com.azure.core.http.HttpHeaders;
@@ -47,6 +50,7 @@ import reactor.core.publisher.Flux;
 import reactor.core.publisher.Mono;
 
 @Timeout(15)
+@Isolated
 class AzureBlobAppenderCachingTest {
 
     private static final String FIRST_BLOB = "/logs/site/2026/11/13/10/instance_applicationLog.txt";
@@ -84,8 +88,9 @@ class AzureBlobAppenderCachingTest {
 
     @Test
     void createsNewBlobWhenHourChanges() {
+        clock.instant = clock.instant.plusSeconds(1799);
         append("first;");
-        clock.instant = clock.instant.plusSeconds(3600);
+        clock.instant = clock.instant.plusSeconds(1);
         append("second;");
         append("third;");
 
@@ -93,6 +98,31 @@ class AzureBlobAppenderCachingTest {
         assertEquals("second;third;", storage.blobs.get(NEXT_BLOB));
         assertEquals(2, storage.creates);
         assertEquals(3, storage.appends);
+    }
+
+    @Test
+    void keepsConstructionDefaultsAcrossDaylightSavingTransition() {
+        TimeZone originalZone = TimeZone.getDefault();
+        Locale originalLocale = Locale.getDefault(Locale.Category.FORMAT);
+        try {
+            TimeZone.setDefault(TimeZone.getTimeZone("America/New_York"));
+            Locale.setDefault(Locale.Category.FORMAT, Locale.US);
+            AzureBlobAppender nyAppender = createAppender("instance");
+            TimeZone.setDefault(TimeZone.getTimeZone("UTC"));
+            Locale.setDefault(Locale.Category.FORMAT, Locale.forLanguageTag("th-TH-u-ca-buddhist"));
+
+            Log4jLogEvent event = Log4jLogEvent.newBuilder().setMessage(new SimpleMessage("x")).build();
+            clock.instant = Instant.parse("2026-03-08T06:59:59Z");
+            nyAppender.append(event);
+            clock.instant = clock.instant.plusSeconds(1);
+            nyAppender.append(event);
+
+            assertEquals(Map.of("/logs/site/2026/03/08/01/instance_applicationLog.txt", "x",
+                "/logs/site/2026/03/08/03/instance_applicationLog.txt", "x"), storage.blobs);
+        } finally {
+            TimeZone.setDefault(originalZone);
+            Locale.setDefault(Locale.Category.FORMAT, originalLocale);
+        }
     }
 
     @Test
